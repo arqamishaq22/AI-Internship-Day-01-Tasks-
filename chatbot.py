@@ -13,6 +13,8 @@ import os
 import re
 import sys
 import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import anthropic
 from dotenv import load_dotenv
@@ -20,11 +22,18 @@ from dotenv import load_dotenv
 load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-sonnet-4-5")
+PROVIDER = os.getenv("PROVIDER", "anthropic").lower()
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
 DEMO_MODE = "--demo" in sys.argv
 MAX_HISTORY_MESSAGES = 20  # keep only the latest messages so requests stay small
 MAX_RETRIES = 3
 
-client = anthropic.Anthropic() if os.getenv("ANTHROPIC_API_KEY") else None
+client = (
+    anthropic.Anthropic()
+    if PROVIDER == "anthropic" and os.getenv("ANTHROPIC_API_KEY")
+    else None
+)
 
 # ---------------------------------------------------------------------------
 # Prompts (prompt engineering: role + rules + output format)
@@ -105,11 +114,51 @@ def demo_response(messages, system):
 # Core LLM call with error handling
 # ---------------------------------------------------------------------------
 
+def call_ollama(messages, system, max_tokens):
+    """Send a non-streaming chat request to the local Ollama server."""
+    payload = {
+        "model": OLLAMA_MODEL,
+        "stream": False,
+        "messages": [{"role": "system", "content": system}, *messages],
+        "options": {"num_predict": max_tokens},
+    }
+    request = Request(
+        f"{OLLAMA_HOST}/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=120) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        message = data.get("message") if isinstance(data, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str):
+            print("[error] Ollama returned an unexpected response.")
+            return None
+        return content
+    except HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace").strip()
+        print(f"[error] Ollama returned HTTP {e.code}: {detail or e.reason}")
+        return None
+    except URLError as e:
+        print(f"[error] Cannot reach Ollama at {OLLAMA_HOST}. Is Ollama running? ({e.reason})")
+        return None
+    except (TimeoutError, json.JSONDecodeError) as e:
+        print(f"[error] Ollama request failed: {e}")
+        return None
+
 
 def call_llm(messages, system, max_tokens=1000):
     """Send messages to the model. Returns text, or None if it failed."""
     if DEMO_MODE:
         return demo_response(messages, system)
+
+    if PROVIDER == "ollama":
+        return call_ollama(messages, system, max_tokens)
+    if PROVIDER != "anthropic":
+        print(f"[error] Unsupported provider: {PROVIDER}. Use 'anthropic' or 'ollama'.")
+        return None
 
     if client is None:
         print("[error] ANTHROPIC_API_KEY not found. Copy env.example to .env and add your key.")
@@ -248,12 +297,16 @@ Anything else is sent to the chatbot.
 
 
 def main():
-    if client is None and not DEMO_MODE:
+    if PROVIDER not in {"anthropic", "ollama"} and not DEMO_MODE:
+        sys.exit(f"Unsupported provider: {PROVIDER}. Use 'anthropic' or 'ollama'.")
+    if PROVIDER == "anthropic" and client is None and not DEMO_MODE:
         sys.exit("ANTHROPIC_API_KEY not found. Copy env.example to .env and add your key.")
 
     history = []
     if DEMO_MODE:
         print("Offline demo mode (responses are simulated; no API calls). Type /help for commands.")
+    elif PROVIDER == "ollama":
+        print(f"AI Chatbot ready (local Ollama model: {OLLAMA_MODEL}). Type /help for commands.")
     else:
         print(f"AI Chatbot ready (model: {MODEL}). Type /help for commands.")
 

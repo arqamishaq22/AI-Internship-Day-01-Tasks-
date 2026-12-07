@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import URLError
 
 import chatbot
 
@@ -63,6 +64,36 @@ class ChatbotTests(unittest.TestCase):
 
         self.assertEqual(set(result), chatbot.JSON_REQUIRED_KEYS)
         self.assertEqual(len(result["key_points"]), 3)
+
+    def test_ollama_request_sends_system_and_conversation_messages(self):
+        response_body = json.dumps({"message": {"content": "Hello from local model"}}).encode()
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return response_body
+
+        messages = [{"role": "user", "content": "Hi"}]
+        with patch.object(chatbot, "urlopen", return_value=FakeResponse()) as request:
+            result = chatbot.call_ollama(messages, "Be helpful.", 100)
+
+        self.assertEqual(result, "Hello from local model")
+        payload = json.loads(request.call_args.args[0].data)
+        self.assertEqual(payload["messages"][0], {"role": "system", "content": "Be helpful."})
+        self.assertEqual(payload["messages"][1:], messages)
+
+    def test_ollama_connection_error_is_reported(self):
+        with patch.object(chatbot, "urlopen", side_effect=URLError("offline")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                result = chatbot.call_ollama([], "System", 100)
+
+        self.assertIsNone(result)
+        self.assertIn("Cannot reach Ollama", output.getvalue())
 
 
 if __name__ == "__main__":
