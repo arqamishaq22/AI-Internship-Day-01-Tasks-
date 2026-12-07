@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 MODEL = os.getenv("MODEL", "claude-sonnet-4-5")
+DEMO_MODE = "--demo" in sys.argv
 MAX_HISTORY_MESSAGES = 20  # keep only the latest messages so requests stay small
 MAX_RETRIES = 3
 
@@ -55,6 +56,51 @@ JSON_SYSTEM = (
 
 JSON_REQUIRED_KEYS = {"summary", "key_points", "sentiment", "topics"}
 
+
+def demo_response(messages, system):
+    """Return clearly-labeled deterministic responses for a no-API walkthrough."""
+    text = messages[-1]["content"]
+
+    if system == CHAT_SYSTEM:
+        if "what is my name" in text.lower():
+            for message in reversed(messages[:-1]):
+                match = re.search(r"\bmy name is ([A-Za-z][A-Za-z'-]*)", message["content"], re.I)
+                if match:
+                    return f"Your name is {match.group(1)}."
+        match = re.search(r"\bmy name is ([A-Za-z][A-Za-z'-]*)", text, re.I)
+        if match:
+            return f"Nice to meet you, {match.group(1)}! I'll remember that in this demo."
+        return f"Demo response: I received your message: {text}"
+
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+    if system == SUMMARY_SYSTEM:
+        points = (sentences + [text] * 3)[:3]
+        return "\n".join(f"- {point}" for point in points) + f"\nTL;DR: {sentences[0] if sentences else text}"
+
+    if system == JSON_SYSTEM:
+        positive_words = {"good", "great", "excellent", "love", "helpful", "clear"}
+        negative_words = {"bad", "poor", "hate", "awful", "broken"}
+        words = re.findall(r"\b[a-zA-Z][a-zA-Z'-]*\b", text)
+        lowered = {word.lower() for word in words}
+        sentiment = "neutral"
+        if lowered & positive_words:
+            sentiment = "positive"
+        if lowered & negative_words:
+            sentiment = "negative"
+        key_points = (sentences + [text] * 3)[:3]
+        topics = list(dict.fromkeys(word.lower() for word in words if len(word) > 4))[:4]
+        return json.dumps(
+            {
+                "summary": sentences[0] if sentences else text,
+                "key_points": key_points,
+                "sentiment": sentiment,
+                "topics": topics,
+            }
+        )
+
+    return "Demo response unavailable for this request."
+
+
 # ---------------------------------------------------------------------------
 # Core LLM call with error handling
 # ---------------------------------------------------------------------------
@@ -62,6 +108,9 @@ JSON_REQUIRED_KEYS = {"summary", "key_points", "sentiment", "topics"}
 
 def call_llm(messages, system, max_tokens=1000):
     """Send messages to the model. Returns text, or None if it failed."""
+    if DEMO_MODE:
+        return demo_response(messages, system)
+
     if client is None:
         print("[error] ANTHROPIC_API_KEY not found. Copy env.example to .env and add your key.")
         return None
@@ -199,11 +248,14 @@ Anything else is sent to the chatbot.
 
 
 def main():
-    if client is None:
+    if client is None and not DEMO_MODE:
         sys.exit("ANTHROPIC_API_KEY not found. Copy env.example to .env and add your key.")
 
     history = []
-    print(f"AI Chatbot ready (model: {MODEL}). Type /help for commands.")
+    if DEMO_MODE:
+        print("Offline demo mode (responses are simulated; no API calls). Type /help for commands.")
+    else:
+        print(f"AI Chatbot ready (model: {MODEL}). Type /help for commands.")
 
     while True:
         try:

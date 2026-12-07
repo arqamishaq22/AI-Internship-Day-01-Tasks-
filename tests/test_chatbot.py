@@ -48,6 +48,22 @@ class ChatbotTests(unittest.TestCase):
         result = chatbot.extract_json('```json\n{"ok": true}\n```')
         self.assertEqual(result, {"ok": True})
 
+    def test_demo_mode_uses_history_without_api(self):
+        history = []
+        with patch.object(chatbot, "DEMO_MODE", True):
+            first = chatbot.chat(history, "My name is Ali.")
+            second = chatbot.chat(history, "What is my name?")
+
+        self.assertIn("Ali", first)
+        self.assertEqual(second, "Your name is Ali.")
+
+    def test_demo_json_is_valid_and_matches_required_shape(self):
+        with patch.object(chatbot, "DEMO_MODE", True):
+            result = chatbot.structured_analysis("This is a great example.")
+
+        self.assertEqual(set(result), chatbot.JSON_REQUIRED_KEYS)
+        self.assertEqual(len(result["key_points"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
